@@ -75,18 +75,34 @@ LLM_MODEL=llama3.1
 EMBEDDING_MODEL=nomic-embed-text
 ```
 Other options: `TAVILY_API_KEY` (better search), `MAX_SUBQUESTIONS`, `RESULTS_PER_QUERY`, `RETRIEVAL_K`,
-`MAX_REVISIONS` (critic rounds, default 1), `MAX_UPLOAD_MB` (default 10). Restart uvicorn after editing `.env`.
+`MAX_REVISIONS` (critic rounds, default 1), `MAX_UPLOAD_MB` (default 10), and the security settings below. Restart uvicorn after editing `.env`.
 
 ## API
 
 | Method | Path | Purpose |
 |---|---|---|
-| POST | `/research` | multipart form: `query`, `max_subquestions`, `enable_critic`, `files[]` → `{job_id}` |
+| POST | `/research` | (send `X-API-Key` header when auth is on) multipart form: `query`, `max_subquestions`, `enable_critic`, `files[]` → `{job_id}` |
 | GET | `/research/{id}` | status, progress, plan, sources, report, critique, errors |
 | GET | `/research/{id}/report.pdf` | PDF download |
 | GET | `/research/{id}/report.md` | Markdown download |
 | POST | `/research/{id}/chat` | follow-up question (RAG + history) |
 | GET | `/health` | liveness + config check |
+
+## Security
+
+| Risk | Protection |
+|---|---|
+| **SSRF** (scraper fetching internal URLs) | `app/tools/safe_http.py`: http(s) only, web ports only, no credentials in URLs; the hostname must resolve **only to public IPs** (blocks loopback, private ranges, `169.254.169.254` cloud metadata, CGNAT, multicast). Every redirect hop is re-validated, and the request is pinned to the validated IP (DNS-rebinding safe, TLS still verified against the real hostname). Responses are capped at 2 MB. |
+| **Unauthenticated, costly API** | API keys via `X-API-Key` (`API_KEYS=alice:key,bob:key`). Jobs belong to the user who created them (others get 404). Per-user limits: research jobs/hour and /day, chat messages/minute, and max concurrent jobs. HTTP 429 with `Retry-After` when exceeded. |
+| **Large uploads** | Checked **before** parsing: unauthenticated or oversized requests are rejected from the `Content-Length` header or cut off mid-stream (413). Files are then read in 1 MB chunks with a per-file cap; PDFs are limited to 300 pages. |
+| Memory growth | Oldest finished jobs are evicted (`MAX_STORED_JOBS`); chat history is capped; job ids are 128-bit random. |
+
+**Before exposing this to other people**
+
+1. Set `API_KEYS` (generate keys with `python -c "import secrets; print(secrets.token_urlsafe(32))"`) and the same key as `API_KEY` for Streamlit. With no `API_KEYS` the API is open and logs a warning, which is fine for local use only.
+2. Put it behind HTTPS (reverse proxy) and bind uvicorn to localhost.
+3. Restrict **outbound** network access at the deployment layer (egress firewall / security group) as a second line of defence. Code-level checks are not a substitute.
+4. Rate limits are per process and in memory. For several workers or servers, move them to Redis.
 
 ## Reliability notes
 

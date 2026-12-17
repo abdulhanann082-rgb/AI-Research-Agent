@@ -22,17 +22,31 @@ def _tavily(query: str, n: int) -> list[dict]:
     ]
 
 
+_BACKENDS = ["auto", "bing", "duckduckgo"]  # tried in order until one answers
+
+
 def _duckduckgo(query: str, n: int) -> list[dict]:
     try:
         from ddgs import DDGS
     except ImportError:  # older package name
         from duckduckgo_search import DDGS
-    results = DDGS().text(query, max_results=n)
-    return [
-        {"title": r.get("title", ""), "url": r["href"], "snippet": r.get("body", "")}
-        for r in results
-        if r.get("href")
-    ]
+    last_exc: Exception | None = None
+    for backend in _BACKENDS:
+        try:
+            results = DDGS(timeout=15).text(query, max_results=n, backend=backend)
+        except Exception as exc:
+            log.warning("Search backend '%s' failed: %s", backend, exc)
+            last_exc = exc
+            continue
+        if results:
+            return [
+                {"title": r.get("title", ""), "url": r["href"], "snippet": r.get("body", "")}
+                for r in results
+                if r.get("href")
+            ]
+    if last_exc:
+        raise last_exc
+    return []
 
 
 def web_search(query: str, max_results: int | None = None) -> list[dict]:

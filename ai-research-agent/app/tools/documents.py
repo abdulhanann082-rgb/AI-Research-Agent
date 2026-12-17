@@ -1,8 +1,10 @@
 """Extract text from user-uploaded documents (PDF, DOCX, TXT, MD)."""
 import io
+from itertools import islice
 from pathlib import Path
 
 MAX_CHARS = 200_000
+MAX_PDF_PAGES = 300
 SUPPORTED = {".pdf", ".docx", ".txt", ".md"}
 
 
@@ -19,7 +21,7 @@ def extract_text(filename: str, data: bytes) -> str:
             from pypdf import PdfReader
 
             reader = PdfReader(io.BytesIO(data))
-            text = "\n".join((page.extract_text() or "") for page in reader.pages)
+            text = "\n".join((page.extract_text() or "") for page in islice(reader.pages, MAX_PDF_PAGES))
         elif ext == ".docx":
             import docx
 

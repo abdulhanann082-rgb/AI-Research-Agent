@@ -6,6 +6,7 @@ import requests
 import streamlit as st
 
 API = os.getenv("API_URL", "http://127.0.0.1:8000")
+API_KEY = os.getenv("API_KEY", "")
 
 st.set_page_config(page_title="AI Research Agent", page_icon="🔎", layout="wide")
 st.title("🔎 AI Research Agent")
@@ -17,7 +18,8 @@ for key, default in {"job_id": None, "chat": []}.items():
 
 def api(method: str, path: str, **kw):
     try:
-        r = requests.request(method, f"{API}{path}", timeout=300, **kw)
+        headers = {"X-API-Key": API_KEY} if API_KEY else {}
+        r = requests.request(method, f"{API}{path}", headers=headers, timeout=300, **kw)
         r.raise_for_status()
         return r
     except requests.HTTPError as exc:

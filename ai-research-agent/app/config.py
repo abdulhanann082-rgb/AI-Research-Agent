@@ -31,6 +31,16 @@ class Settings:
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "10"))
     max_upload_files: int = 5
 
+    # --- security / abuse protection ---
+    api_keys_raw: str = os.getenv("API_KEYS", "")  # "alice:key1,bob:key2"; empty = open (local dev only)
+    api_key: str = os.getenv("API_KEY", "")        # key the Streamlit client sends
+    rate_research_per_hour: int = int(os.getenv("RATE_RESEARCH_PER_HOUR", "20"))
+    rate_research_per_day: int = int(os.getenv("RATE_RESEARCH_PER_DAY", "100"))
+    rate_chat_per_minute: int = int(os.getenv("RATE_CHAT_PER_MINUTE", "30"))
+    max_concurrent_jobs: int = int(os.getenv("MAX_CONCURRENT_JOBS", "2"))
+    max_stored_jobs: int = int(os.getenv("MAX_STORED_JOBS", "200"))
+    scraper_max_bytes: int = int(os.getenv("SCRAPER_MAX_BYTES", "2000000"))
+
     data_dir: Path = Path(os.getenv("DATA_DIR", "data"))
     api_url: str = os.getenv("API_URL", "http://127.0.0.1:8000")
 

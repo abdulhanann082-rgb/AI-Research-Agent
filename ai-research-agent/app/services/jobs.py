@@ -1,7 +1,7 @@
 """In-memory job tracking + background runner (report files persisted to disk)."""
 import logging
+import secrets
 import threading
-import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
@@ -25,6 +25,7 @@ NEXT_STEP = {
 class Job:
     id: str
     query: str
+    owner: str = "anonymous"
     status: str = "queued"  # queued | running | done | failed
     progress: str = "Queued"
     plan: list[str] = field(default_factory=list)
@@ -42,10 +43,16 @@ _jobs: dict[str, Job] = {}
 _lock = threading.Lock()
 
 
-def create_job(query: str, doc_names: list[str]) -> Job:
-    job = Job(id=uuid.uuid4().hex[:12], query=query, documents=doc_names)
+def create_job(query: str, doc_names: list[str], owner: str = "anonymous") -> Job:
+    job = Job(id=secrets.token_hex(16), query=query, documents=doc_names, owner=owner)
     with _lock:
         _jobs[job.id] = job
+        # bound memory: drop the oldest finished jobs beyond the cap
+        excess = len(_jobs) - settings.max_stored_jobs
+        if excess > 0:
+            finished = [j for j, v in _jobs.items() if v.status in ("done", "failed")]
+            for jid in finished[:excess]:
+                del _jobs[jid]
     return job
 
 
@@ -53,8 +60,15 @@ def get_job(job_id: str) -> Job | None:
     return _jobs.get(job_id)
 
 
+def count_active(owner: str) -> int:
+    with _lock:
+        return sum(1 for j in _jobs.values() if j.owner == owner and j.status in ("queued", "running"))
+
+
 def job_dict(job: Job) -> dict:
-    return asdict(job)
+    d = asdict(job)
+    d.pop("owner", None)
+    return d
 
 
 def _next_label(node: str, out: dict, enable_critic: bool) -> str:

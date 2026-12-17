@@ -1,26 +1,28 @@
-"""Fetch a web page and return clean readable text."""
+"""Fetch a web page and return clean readable text (SSRF-safe)."""
 import logging
 from concurrent.futures import ThreadPoolExecutor
 
-import httpx
 from bs4 import BeautifulSoup
 
+from app.tools.safe_http import UnsafeURLError, safe_get
+
 log = logging.getLogger(__name__)
-HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; AIResearchAgent/1.0)"}
 
 
 def fetch_page_text(url: str, max_chars: int = 12000) -> str:
     """Return visible page text, or '' on any failure (never raises)."""
     try:
-        resp = httpx.get(url, headers=HEADERS, timeout=15, follow_redirects=True)
-        resp.raise_for_status()
-        if "html" not in resp.headers.get("content-type", ""):
+        _, content_type, body = safe_get(url, timeout=15)
+        if "html" not in content_type.lower():
             return ""
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(body, "html.parser")
         for tag in soup(["script", "style", "nav", "footer", "header", "aside", "form"]):
             tag.decompose()
         text = " ".join(soup.get_text(" ", strip=True).split())
         return text[:max_chars]
+    except UnsafeURLError as exc:
+        log.warning("Blocked unsafe URL %s: %s", url, exc)
+        return ""
     except Exception as exc:
         log.info("Could not fetch %s: %s", url, exc)
         return ""

@@ -1,5 +1,4 @@
 """LangGraph workflow definition."""
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from app.agent import nodes
@@ -28,8 +27,7 @@ def build_graph():
     g.add_conditional_edges("critic", nodes.route_after_critic, {"refine": "refine", "end": END})
     g.add_edge("refine", "research")  # the review loop
     g.add_edge("no_sources", END)
-    # MemorySaver keeps per-thread task progress/state (thread_id = session id)
-    return g.compile(checkpointer=MemorySaver())
+    return g.compile()
 
 
 research_graph = build_graph()

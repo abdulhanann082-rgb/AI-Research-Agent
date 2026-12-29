@@ -1,3 +1,4 @@
+
 """Convert the markdown report into a clean, paginated PDF (reportlab, pure Python)."""
 import io
 import re
@@ -7,7 +8,12 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import cm
-from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import (
+    HRFlowable,
+    Paragraph,
+    SimpleDocTemplate,
+    Spacer,
+)
 
 
 def _clean(text: str) -> str:
@@ -30,8 +36,13 @@ def _inline(text: str) -> str:
 def _p(text: str, style: ParagraphStyle, **kw) -> Paragraph:
     try:
         return Paragraph(_inline(text), style, **kw)
-    except Exception:  # malformed inline markup: fall back to plain text
-        return Paragraph(escape(_clean(re.sub(r"[*`]", "", text))), style, **kw)
+    except (ValueError, TypeError):
+        # Malformed inline markup: fall back to plain text.
+        return Paragraph(
+            escape(_clean(re.sub(r"[*`]", "", text))),
+            style,
+            **kw,
+        )
 
 
 def _footer(canvas, doc) -> None:
@@ -45,17 +56,61 @@ def _footer(canvas, doc) -> None:
 
 def markdown_to_pdf(md: str) -> bytes:
     base = getSampleStyleSheet()["BodyText"]
-    title = ParagraphStyle("T", parent=base, fontName="Helvetica-Bold", fontSize=20, leading=25, spaceAfter=10)
-    h2 = ParagraphStyle("H2", parent=base, fontName="Helvetica-Bold", fontSize=14, leading=18, spaceBefore=14, spaceAfter=4)
-    h3 = ParagraphStyle("H3", parent=base, fontName="Helvetica-Bold", fontSize=11.5, leading=15, spaceBefore=8, spaceAfter=3)
-    body = ParagraphStyle("B", parent=base, fontSize=10.5, leading=15, spaceAfter=6)
-    bullet = ParagraphStyle("L", parent=body, leftIndent=16, bulletIndent=4, spaceAfter=3)
+
+    title = ParagraphStyle(
+        "T",
+        parent=base,
+        fontName="Helvetica-Bold",
+        fontSize=20,
+        leading=25,
+        spaceAfter=10,
+    )
+    h2 = ParagraphStyle(
+        "H2",
+        parent=base,
+        fontName="Helvetica-Bold",
+        fontSize=14,
+        leading=18,
+        spaceBefore=14,
+        spaceAfter=4,
+    )
+    h3 = ParagraphStyle(
+        "H3",
+        parent=base,
+        fontName="Helvetica-Bold",
+        fontSize=11.5,
+        leading=15,
+        spaceBefore=8,
+        spaceAfter=3,
+    )
+    body = ParagraphStyle(
+        "B",
+        parent=base,
+        fontSize=10.5,
+        leading=15,
+        spaceAfter=6,
+    )
+    bullet = ParagraphStyle(
+        "L",
+        parent=body,
+        leftIndent=16,
+        bulletIndent=4,
+        spaceAfter=3,
+    )
 
     buf = io.BytesIO()
+
     doc = SimpleDocTemplate(
-        buf, pagesize=A4, leftMargin=2 * cm, rightMargin=2 * cm, topMargin=2 * cm, bottomMargin=2 * cm,
-        title="Research Report", author="AI Research Agent",
+        buf,
+        pagesize=A4,
+        leftMargin=2 * cm,
+        rightMargin=2 * cm,
+        topMargin=2 * cm,
+        bottomMargin=2 * cm,
+        title="Research Report",
+        author="AI Research Agent",
     )
+
     story: list = []
     para: list[str] = []
 
@@ -66,25 +121,72 @@ def markdown_to_pdf(md: str) -> bytes:
 
     for raw in md.splitlines():
         s = raw.strip()
+
         if not s:
             flush()
+
         elif s.startswith("### "):
-            flush(); story.append(_p(s[4:], h3))
+            flush()
+            story.append(_p(s[4:], h3))
+
         elif s.startswith("## "):
             flush()
-            story += [_p(s[3:], h2), HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey), Spacer(1, 4)]
+            story += [
+                _p(s[3:], h2),
+                HRFlowable(
+                    width="100%",
+                    thickness=0.5,
+                    color=colors.lightgrey,
+                ),
+                Spacer(1, 4),
+            ]
+
         elif s.startswith("# "):
-            flush(); story.append(_p(s[2:], title))
+            flush()
+            story.append(_p(s[2:], title))
+
         elif s in ("---", "***"):
-            flush(); story.append(HRFlowable(width="100%", thickness=0.5, color=colors.lightgrey))
+            flush()
+            story.append(
+                HRFlowable(
+                    width="100%",
+                    thickness=0.5,
+                    color=colors.lightgrey,
+                )
+            )
+
         elif re.match(r"^[-*\u2022]\s+", s):
-            flush(); story.append(_p(re.sub(r"^[-*\u2022]\s+", "", s), bullet, bulletText="\u2022"))
+            flush()
+            story.append(
+                _p(
+                    re.sub(r"^[-*\u2022]\s+", "", s),
+                    bullet,
+                    bulletText="\u2022",
+                )
+            )
+
         elif (m := re.match(r"^(\d+)[.)]\s+(.*)", s)):
-            flush(); story.append(_p(m.group(2), bullet, bulletText=f"{m.group(1)}."))
+            flush()
+            story.append(
+                _p(
+                    m.group(2),
+                    bullet,
+                    bulletText=f"{m.group(1)}.",
+                )
+            )
+
         else:
             para.append(s)
+
     flush()
+
     if not story:
         story.append(Paragraph("(empty report)", body))
-    doc.build(story, onFirstPage=_footer, onLaterPages=_footer)
+
+    doc.build(
+        story,
+        onFirstPage=_footer,
+        onLaterPages=_footer,
+    )
+
     return buf.getvalue()

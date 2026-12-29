@@ -32,7 +32,7 @@ def ingest_node(state: ResearchState) -> dict:
         url = f"uploaded:{d['name']}"
         try:
             add_document(store, d["text"], {"source_id": sid, "url": url, "title": d["name"]})
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - continue if one uploaded document fails
             errors.append(f"Could not index {d['name']}: {exc}")
             continue
         sources.append(
@@ -71,7 +71,7 @@ def research_node(state: ResearchState) -> dict:
     for sq in state.get("pending") or state["sub_questions"]:
         try:
             results = web_search(sq)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - continue if one search provider fails
             errors.append(f"Search failed for '{sq}': {exc}")
             continue
 
@@ -85,7 +85,7 @@ def research_node(state: ResearchState) -> dict:
             sid = len(sources) + 1
             try:
                 add_document(store, text, {"source_id": sid, "url": r["url"], "title": r["title"]})
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - continue if one source cannot be indexed
                 errors.append(f"Indexing failed for {r['url']}: {exc}")
                 continue
             known.add(r["url"])
@@ -161,7 +161,7 @@ def critic_node(state: ResearchState) -> dict:
         )
         approved, issues = c.approved, [i for i in c.issues if i.strip()][:3]
         queries = [q for q in c.follow_up_queries if q.strip()][:3]
-    except Exception as exc:  # never let the reviewer break a finished report
+    except Exception as exc:  # noqa: BLE001 - reviewer failure must not break the report
         log.warning("Critic failed: %s", exc)
         errors.append(f"Reviewer step skipped: {exc}")
         approved, issues, queries = True, [], []

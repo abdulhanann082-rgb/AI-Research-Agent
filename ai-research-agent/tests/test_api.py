@@ -36,3 +36,45 @@ def test_bad_upload_and_short_query(monkeypatch):
     assert bad.status_code == 400
     assert c.post("/research", data={"query": "hi"}).status_code == 422
     assert c.post("/research", data={"query": "A valid long query"}).status_code == 202  # no files is fine
+
+
+
+def test_chat_history_is_limited_to_50_messages(monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "answer_followup",
+        lambda *args, **kwargs: "Test answer"
+    )
+
+    c = TestClient(main.app)
+
+    job = jobs.Job(
+        id="test_chat_history_50",
+        query="Test research query",
+        status="done",
+        report="# Test Report"
+    )
+
+    # Add 60 existing messages
+    job.chat = [
+        {"role": "user", "content": f"Old message {i}"}
+        for i in range(60)
+    ]
+
+    monkeypatch.setattr(
+        jobs,
+        "get_job",
+        lambda job_id: job if job_id == job.id else None
+    )
+
+    response = c.post(
+        f"/research/{job.id}/chat",
+        json={"message": "New test question"}
+    )
+
+    assert response.status_code == 200
+    assert len(job.chat) == 50
+
+    # Latest messages should be retained
+    assert job.chat[-2]["content"] == "New test question"
+    assert job.chat[-1]["content"] == "Test answer"

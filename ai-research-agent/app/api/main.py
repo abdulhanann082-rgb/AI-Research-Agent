@@ -1,7 +1,17 @@
+
 """FastAPI backend. Run: uvicorn app.api.main:app --reload"""
 import logging
+from typing import Annotated
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+)
 from fastapi.responses import PlainTextResponse, Response
 
 from app.agent.chat import answer_followup
@@ -14,26 +24,41 @@ from app.services import jobs
 from app.services.limits import limiter
 from app.tools.documents import DocumentError, extract_text
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
 log = logging.getLogger(__name__)
 
 app = FastAPI(title="AI Research Agent", version="2.1.0")
 app.add_middleware(RequestGuardMiddleware)
 
 if not auth_enabled():
-    log.warning("API_KEYS is empty: the API is OPEN. Fine for local use; set API_KEYS before exposing it.")
+    log.warning(
+        "API_KEYS is empty: the API is OPEN. Fine for local use; "
+        "set API_KEYS before exposing it."
+    )
 
 
-def _rate_limit(user: str, bucket: str, limit: int, window_s: int, label: str) -> None:
+def _rate_limit(
+    user: str,
+    bucket: str,
+    limit: int,
+    window_s: int,
+    label: str,
+) -> None:
     ok, retry = limiter.allow(bucket, user, limit, window_s)
     if not ok:
-        raise HTTPException(429, f"Rate limit reached ({label}). Try again later.",
-                            headers={"Retry-After": str(retry)})
+        raise HTTPException(
+            429,
+            f"Rate limit reached ({label}). Try again later.",
+            headers={"Retry-After": str(retry)},
+        )
 
 
 def _owned_job(job_id: str, user: str) -> jobs.Job:
     job = jobs.get_job(job_id)
-    if not job or job.owner != user:  # 404 (not 403) so job ids cannot be probed
+    if not job or job.owner != user:
         raise HTTPException(404, "Research job not found")
     return job
 
@@ -48,11 +73,18 @@ def _done_job(job_id: str, user: str) -> jobs.Job:
 async def _read_limited(f: UploadFile, limit: int) -> bytes:
     """Read an upload in 1 MB chunks and stop as soon as the size limit is exceeded."""
     chunks, total = [], 0
+
     while chunk := await f.read(1024 * 1024):
         total += len(chunk)
+
         if total > limit:
-            raise HTTPException(413, f"{f.filename} is larger than {settings.max_upload_mb} MB")
+            raise HTTPException(
+                413,
+                f"{f.filename} is larger than {settings.max_upload_mb} MB",
+            )
+
         chunks.append(chunk)
+
     return b"".join(chunks)
 
 
@@ -68,40 +100,101 @@ async def start_research(
     query: str = Form(...),
     max_subquestions: int = Form(4),
     enable_critic: bool = Form(True),
-    files: list[UploadFile] = File(default=[]),
+    files: Annotated[list[UploadFile] | None, File()] = None,
 ):
-    """Start a research job. Optionally attach PDF/DOCX/TXT/MD files as extra sources."""
+    """Start a research job with optional uploaded documents."""
+
+    # Step 1: Validate query
+    query = query.strip()
+
+    if not 5 <= len(query) <= 1000:
+        raise HTTPException(
+            422,
+            "Query must be between 5 and 1000 characters",
+        )
+
+    if not 1 <= max_subquestions <= 8:
+        raise HTTPException(
+            422,
+            "max_subquestions must be between 1 and 8",
+        )
+
+    # Step 2: Validate uploaded files
+    files = [f for f in (files or []) if f.filename]
+
+    if len(files) > settings.max_upload_files:
+        raise HTTPException(
+            400,
+            f"Upload at most {settings.max_upload_files} files",
+        )
+
+    # Step 3: Read uploaded documents
+    documents: list[dict] = []
+
+    for f in files:
+        data = await _read_limited(
+            f,
+            settings.max_upload_mb * 1024 * 1024,
+        )
+
+        try:
+            documents.append({
+                "name": f.filename,
+                "text": extract_text(f.filename, data),
+            })
+        except DocumentError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    # Step 4: Check API key after request validation
     try:
         settings.require_llm_key()
-    except ConfigError as exc:
-        raise HTTPException(500, str(exc))
+    except ConfigError:
+        raise HTTPException(
+            500,
+            "LLM API key is not configured on the server",
+        ) from None
 
-    _rate_limit(user, "research_hour", settings.rate_research_per_hour, 3600, "research jobs per hour")
-    _rate_limit(user, "research_day", settings.rate_research_per_day, 86400, "research jobs per day")
-    if jobs.count_active(user) >= settings.max_concurrent_jobs:
-        raise HTTPException(429, f"You already have {settings.max_concurrent_jobs} jobs running. "
-                                 "Wait for one to finish.", headers={"Retry-After": "30"})
+    # Step 5: Apply rate limits
+    _rate_limit(
+        user,
+        "research_hour",
+        settings.rate_research_per_hour,
+        3600,
+        "research jobs per hour",
+    )
 
-    query = query.strip()
-    if not 5 <= len(query) <= 1000:
-        raise HTTPException(422, "Query must be between 5 and 1000 characters")
-    if not 1 <= max_subquestions <= 8:
-        raise HTTPException(422, "max_subquestions must be between 1 and 8")
+    _rate_limit(
+        user,
+        "research_day",
+        settings.rate_research_per_day,
+        86400,
+        "research jobs per day",
+    )
 
-    files = [f for f in files if f.filename]
-    if len(files) > settings.max_upload_files:
-        raise HTTPException(400, f"Upload at most {settings.max_upload_files} files")
+    # Step 6: Create job with atomic concurrency check
+    doc_names = [d["name"] for d in documents]
 
-    documents: list[dict] = []
-    for f in files:
-        data = await _read_limited(f, settings.max_upload_mb * 1024 * 1024)
-        try:
-            documents.append({"name": f.filename, "text": extract_text(f.filename, data)})
-        except DocumentError as exc:
-            raise HTTPException(400, str(exc))
+    job = jobs.create_job(
+        query,
+        doc_names,
+        owner=user,
+    )
 
-    job = jobs.create_job(query, [d["name"] for d in documents], owner=user)
-    background.add_task(jobs.run_job, job.id, max_subquestions, documents, enable_critic)
+    if job is None:
+        raise HTTPException(
+            status_code=429,
+            detail="Maximum concurrent research jobs reached. Please try again later.",
+        )
+
+    # Step 7: Start background task
+    background.add_task(
+        jobs.run_job,
+        job.id,
+        max_subquestions,
+        documents,
+        enable_critic,
+    )
+
     return {"job_id": job.id}
 
 
@@ -112,32 +205,67 @@ def get_research(job_id: str, user: str = Depends(current_user)):
 
 @app.get("/research/{job_id}/report.md", response_class=PlainTextResponse)
 def download_markdown(job_id: str, user: str = Depends(current_user)):
-    return PlainTextResponse(_done_job(job_id, user).report, media_type="text/markdown")
+    return PlainTextResponse(
+        _done_job(job_id, user).report,
+        media_type="text/markdown",
+    )
 
 
 @app.get("/research/{job_id}/report.pdf")
 def download_pdf(job_id: str, user: str = Depends(current_user)):
     job = _done_job(job_id, user)
+
     try:
         pdf = markdown_to_pdf(job.report)
-    except Exception as exc:
-        raise HTTPException(500, f"PDF export failed: {exc}")
+    except Exception:
+        log.exception("PDF export failed for job %s", job.id)
+        raise HTTPException(500, "PDF export failed") from None
+
     return Response(
-        pdf, media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="research_{job_id}.pdf"'},
+        pdf,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="research_{job_id}.pdf"',
+        },
     )
 
 
 @app.post("/research/{job_id}/chat")
 def chat(job_id: str, req: ChatRequest, user: str = Depends(current_user)):
     job = _owned_job(job_id, user)
+
     if job.status != "done":
-        raise HTTPException(409, "Finish the research before asking follow-ups")
-    _rate_limit(user, "chat_min", settings.rate_chat_per_minute, 60, "chat messages per minute")
+        raise HTTPException(
+            409,
+            "Finish the research before asking follow-ups",
+        )
+
+    _rate_limit(
+        user,
+        "chat_min",
+        settings.rate_chat_per_minute,
+        60,
+        "chat messages per minute",
+    )
+
     try:
-        answer = answer_followup(job.id, req.message, job.report, job.chat)
-    except Exception as exc:
-        raise HTTPException(502, f"LLM error: {exc}")
-    job.chat += [{"role": "user", "content": req.message}, {"role": "assistant", "content": answer}]
+        answer = answer_followup(
+            job.id,
+            req.message,
+            job.report,
+            job.chat,
+        )
+    except Exception:
+        log.exception("LLM follow-up failed for job %s", job.id)
+        raise HTTPException(
+            502,
+            "Unable to generate follow-up answer",
+        ) from None
+
+    job.chat += [
+        {"role": "user", "content": req.message},
+        {"role": "assistant", "content": answer},
+    ]
     job.chat = job.chat[-50:]
+
     return {"answer": answer}

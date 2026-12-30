@@ -1,4 +1,6 @@
+
 """Central configuration. All secrets come from environment variables / .env."""
+
 import os
 from pathlib import Path
 
@@ -8,7 +10,24 @@ load_dotenv()
 
 
 class ConfigError(RuntimeError):
-    """Raised when required configuration is missing."""
+    """Raised when required configuration is missing or invalid."""
+
+
+def _bounded_int(name: str, default: int, minimum: int, maximum: int) -> int:
+    """Read an integer environment variable and enforce its allowed range."""
+    raw = os.getenv(name, str(default))
+
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a valid integer.") from exc
+
+    if not minimum <= value <= maximum:
+        raise ConfigError(
+            f"{name} must be between {minimum} and {maximum}."
+        )
+
+    return value
 
 
 class Settings:
@@ -27,13 +46,13 @@ class Settings:
     max_subquestions: int = int(os.getenv("MAX_SUBQUESTIONS", "4"))
     results_per_query: int = int(os.getenv("RESULTS_PER_QUERY", "4"))
     retrieval_k: int = int(os.getenv("RETRIEVAL_K", "6"))
-    max_revisions: int = int(os.getenv("MAX_REVISIONS", "1"))
+    max_revisions: int = _bounded_int("MAX_REVISIONS", 1, 0, 3)
     max_upload_mb: int = int(os.getenv("MAX_UPLOAD_MB", "10"))
     max_upload_files: int = 5
 
     # --- security / abuse protection ---
-    api_keys_raw: str = os.getenv("API_KEYS", "")  # "alice:key1,bob:key2"; empty = open (local dev only)
-    api_key: str = os.getenv("API_KEY", "")        # key the Streamlit client sends
+    api_keys_raw: str = os.getenv("API_KEYS", "")
+    api_key: str = os.getenv("API_KEY", "")
     rate_research_per_hour: int = int(os.getenv("RATE_RESEARCH_PER_HOUR", "20"))
     rate_research_per_day: int = int(os.getenv("RATE_RESEARCH_PER_DAY", "100"))
     rate_chat_per_minute: int = int(os.getenv("RATE_CHAT_PER_MINUTE", "30"))

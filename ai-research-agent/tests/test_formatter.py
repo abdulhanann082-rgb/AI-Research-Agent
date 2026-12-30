@@ -1,4 +1,8 @@
-from app.reports.formatter import assemble_report, format_references, strip_invalid_citations
+from app.reports.formatter import (
+    assemble_report,
+    format_references,
+    strip_invalid_citations,
+)
 
 
 def test_references_use_real_sources():

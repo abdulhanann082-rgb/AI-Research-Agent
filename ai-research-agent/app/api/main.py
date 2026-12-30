@@ -1,4 +1,3 @@
-
 """FastAPI backend. Run: uvicorn app.api.main:app --reload"""
 import logging
 from typing import Annotated
@@ -48,6 +47,7 @@ def _rate_limit(
     label: str,
 ) -> None:
     ok, retry = limiter.allow(bucket, user, limit, window_s)
+
     if not ok:
         raise HTTPException(
             429,
@@ -58,15 +58,19 @@ def _rate_limit(
 
 def _owned_job(job_id: str, user: str) -> jobs.Job:
     job = jobs.get_job(job_id)
+
     if not job or job.owner != user:
         raise HTTPException(404, "Research job not found")
+
     return job
 
 
 def _done_job(job_id: str, user: str) -> jobs.Job:
     job = _owned_job(job_id, user)
+
     if job.status != "done":
         raise HTTPException(409, "Report is not ready yet")
+
     return job
 
 
@@ -154,30 +158,15 @@ async def start_research(
             "LLM API key is not configured on the server",
         ) from None
 
-    # Step 5: Apply rate limits
-    _rate_limit(
-        user,
-        "research_hour",
-        settings.rate_research_per_hour,
-        3600,
-        "research jobs per hour",
-    )
-
-    _rate_limit(
-        user,
-        "research_day",
-        settings.rate_research_per_day,
-        86400,
-        "research jobs per day",
-    )
-
-    # Step 6: Create job with atomic concurrency check
+    # Step 5: Create job and perform atomic concurrency check.
+    # Do not evict stored jobs yet. Rate limits must pass first.
     doc_names = [d["name"] for d in documents]
 
     job = jobs.create_job(
         query,
         doc_names,
         owner=user,
+        evict=False,
     )
 
     if job is None:
@@ -186,7 +175,36 @@ async def start_research(
             detail="Maximum concurrent research jobs reached. Please try again later.",
         )
 
-    # Step 7: Start background task
+    # Step 6: Atomically check hourly and daily quotas.
+    # If either limit fails, neither quota is consumed.
+    allowed, retry = limiter.allow_many([
+        (
+            "research_hour",
+            user,
+            settings.rate_research_per_hour,
+            3600,
+        ),
+        (
+            "research_day",
+            user,
+            settings.rate_research_per_day,
+            86400,
+        ),
+    ])
+
+    if not allowed:
+        jobs.remove_job(job.id)
+
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit reached (research jobs). Try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+
+    # Step 7: Enforce stored-job limit after rate limits pass.
+    jobs.prune_jobs()
+
+    # Step 8: Start background task.
     background.add_task(
         jobs.run_job,
         job.id,

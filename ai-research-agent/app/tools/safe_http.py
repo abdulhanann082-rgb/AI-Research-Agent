@@ -7,11 +7,14 @@ private, link-local/cloud-metadata, CGNAT, multicast or reserved ranges).
 
 To prevent DNS-rebinding, the request is sent to the IP we validated (Host header and TLS
 SNI/certificate check still use the real hostname) and redirects are followed manually.
+
+A monotonic wall-clock deadline limits the total request time, including response streaming.
 """
 
 import ipaddress
 import logging
 import socket
+import time
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -29,7 +32,12 @@ DEFAULT_HEADERS = {
 _VERIFY: bool | str = True  # TLS verification (tests may point this at a local CA)
 _EXTRA_BLOCKED_V6 = [
     ipaddress.ip_network(network)
-    for network in ("64:ff9b::/96", "2002::/16", "2001::/32")
+    for network in (
+        "64:ff9b::/96",      # Well-known NAT64
+        "64:ff9b:1::/48",    # Local-use NAT64
+        "2002::/16",         # 6to4
+        "2001::/32",         # Teredo
+    )
 ]
 
 
@@ -95,6 +103,16 @@ def validate_url(url: str):
     return parts, host, port, resolve_public(host, port)[0]
 
 
+def _remaining_time(deadline: float) -> float:
+    """Return remaining wall-clock time or raise when the deadline has passed."""
+    remaining = deadline - time.monotonic()
+
+    if remaining <= 0:
+        raise httpx.TimeoutException("Total request deadline exceeded")
+
+    return remaining
+
+
 def safe_get(
     url: str,
     *,
@@ -102,12 +120,20 @@ def safe_get(
     max_bytes: int | None = None,
     headers: dict | None = None,
 ) -> tuple[str, str, bytes]:
-    """GET a public URL. Returns (final_url, content_type, body[:max_bytes])."""
+    """GET a public URL with a total wall-clock deadline."""
+    if timeout <= 0:
+        raise httpx.TimeoutException("Total request deadline exceeded")
+
     max_bytes = max_bytes or settings.scraper_max_bytes
+    deadline = time.monotonic() + timeout
     current = url
 
     for _ in range(MAX_REDIRECTS + 1):
+        remaining = _remaining_time(deadline)
         parts, host, port, ip = validate_url(current)
+
+        # DNS resolution can take time, so check the deadline again afterwards.
+        remaining = _remaining_time(deadline)
 
         ip_host = f"[{ip}]" if ":" in ip else ip
         pinned = parts._replace(netloc=f"{ip_host}:{port}").geturl()
@@ -122,15 +148,18 @@ def safe_get(
         ext = {"sni_hostname": host} if parts.scheme == "https" else {}
 
         # trust_env=False: ignore proxy env vars, which would bypass IP pinning.
+        # The per-operation timeout is also capped by the remaining total time.
         with (
             httpx.Client(
-                timeout=timeout,
+                timeout=httpx.Timeout(remaining),
                 follow_redirects=False,
                 trust_env=False,
                 verify=_VERIFY,
             ) as client,
             client.stream("GET", pinned, headers=hdrs, extensions=ext) as resp,
         ):
+            _remaining_time(deadline)
+
             if resp.status_code in (301, 302, 303, 307, 308):
                 location = resp.headers.get("location")
 
@@ -144,15 +173,26 @@ def safe_get(
             body = bytearray()
 
             for chunk in resp.iter_bytes():
-                body += chunk
+                # Check immediately after each chunk. This prevents a slow
+                # response from keeping the request alive indefinitely.
+                _remaining_time(deadline)
+
+                remaining_bytes = max_bytes - len(body)
+
+                if remaining_bytes <= 0:
+                    break
+
+                body.extend(chunk[:remaining_bytes])
 
                 if len(body) >= max_bytes:
                     break
 
+            _remaining_time(deadline)
+
             return (
                 current,
                 resp.headers.get("content-type", ""),
-                bytes(body[:max_bytes]),
+                bytes(body),
             )
 
     raise UnsafeURLError("too many redirects")

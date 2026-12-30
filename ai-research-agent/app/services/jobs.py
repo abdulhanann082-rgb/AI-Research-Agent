@@ -59,10 +59,38 @@ def _cleanup_job_artifacts(job_id: str) -> None:
         log.exception("Could not delete report file for job %s", job_id)
 
 
+def _prune_finished_jobs_locked() -> list[str]:
+    """Remove excess completed jobs while the jobs lock is held."""
+    excess = len(_jobs) - settings.max_stored_jobs
+
+    if excess <= 0:
+        return []
+
+    finished = [
+        jid
+        for jid, item in _jobs.items()
+        if item.status in ("done", "failed")
+    ]
+
+    evicted_ids = finished[:excess]
+
+    for jid in evicted_ids:
+        del _jobs[jid]
+
+    return evicted_ids
+
+
+def _cleanup_evicted_jobs(evicted_ids: list[str]) -> None:
+    """Delete artifacts outside the jobs lock."""
+    for jid in evicted_ids:
+        _cleanup_job_artifacts(jid)
+
+
 def create_job(
     query: str,
     doc_names: list[str],
     owner: str = "anonymous",
+    evict: bool = True,
 ) -> Job | None:
     evicted_ids: list[str] = []
 
@@ -86,24 +114,35 @@ def create_job(
 
         _jobs[job.id] = job
 
-        excess = len(_jobs) - settings.max_stored_jobs
+        if evict:
+            evicted_ids = _prune_finished_jobs_locked()
 
-        if excess > 0:
-            finished = [
-                jid
-                for jid, item in _jobs.items()
-                if item.status in ("done", "failed")
-            ]
-
-            for jid in finished[:excess]:
-                del _jobs[jid]
-                evicted_ids.append(jid)
-
-    # Delete files and Chroma data outside the lock.
-    for jid in evicted_ids:
-        _cleanup_job_artifacts(jid)
+    _cleanup_evicted_jobs(evicted_ids)
 
     return job
+
+
+def remove_job(job_id: str) -> bool:
+    """Remove a newly created job that will not be started."""
+    with _lock:
+        job = _jobs.get(job_id)
+
+        if job is None:
+            return False
+
+        if job.status != "queued":
+            return False
+
+        del _jobs[job_id]
+        return True
+
+
+def prune_jobs() -> None:
+    """Enforce the stored-job limit and clean up evicted artifacts."""
+    with _lock:
+        evicted_ids = _prune_finished_jobs_locked()
+
+    _cleanup_evicted_jobs(evicted_ids)
 
 
 def get_job(job_id: str) -> Job | None:
